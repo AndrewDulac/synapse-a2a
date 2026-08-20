@@ -102,7 +102,14 @@ def _worker_register_same_name(
     try:
         barrier.wait(timeout=10)
         registry = AgentRegistry()
-        registry.register(agent_id, agent_type, port, name=name)
+        import atexit
+
+        register = atexit.register
+        atexit.register = lambda *a, **kw: None  # type: ignore[assignment]
+        try:
+            registry.register(agent_id, agent_type, port, name=name)
+        finally:
+            atexit.register = register  # type: ignore[assignment]
         queue.put(("ok", None))
     except NameConflictError as e:
         queue.put(("name_conflict", str(e)))
