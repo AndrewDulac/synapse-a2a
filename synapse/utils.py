@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -15,6 +16,14 @@ from uuid import uuid4
 
 # Matches a leading [REPLY EXPECTED] marker (with optional trailing whitespace)
 _REPLY_EXPECTED_PREFIX = re.compile(r"^\[REPLY EXPECTED\]\s*")
+
+# signal.SIGKILL does not exist on Windows (no POSIX signal semantics).
+# os.kill() on Windows maps ANY signal number to TerminateProcess(), so a
+# plain SIGTERM already forcefully terminates the process there -- there is
+# no meaningful "graceful vs. forceful" distinction to preserve. Fall back
+# to SIGTERM so "escalate to SIGKILL" code paths don't crash with
+# AttributeError on Windows.
+SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 
 class RoleFileNotFoundError(Exception):

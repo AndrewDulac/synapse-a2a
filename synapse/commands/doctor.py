@@ -17,6 +17,7 @@ from typing import Any
 
 from synapse.port_manager import PORT_RANGES
 from synapse.registry import AgentRegistry, is_process_running
+from synapse.utils import SIGKILL
 
 
 @dataclass(frozen=True)
@@ -280,7 +281,7 @@ def _terminate_process(pid: int) -> None:
         time.sleep(0.1)
 
     with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, SIGKILL)
 
 
 def check_dependencies() -> dict[str, str]:

@@ -22,6 +22,7 @@ import httpx
 from synapse.canvas import compute_asset_hash
 from synapse.canvas.store import CanvasStore
 from synapse.registry import AgentRegistry
+from synapse.utils import SIGKILL
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,27 @@ def read_pid_file(pid_path: str) -> tuple[int | None, int | None]:
 
 
 def is_pid_alive(pid: int) -> bool:
-    """Check if a process with given PID is still running."""
+    """Check if a process with given PID is still running.
+
+    On POSIX, ``os.kill(pid, 0)`` is a documented no-op existence check.
+    On Windows, ``os.kill`` has no signal-0 concept: CPython maps any
+    non-CTRL_* signal (including 0) to ``TerminateProcess`` via
+    ``OpenProcess(PROCESS_ALL_ACCESS, ...)``, so calling this with 0 on
+    Windows actually KILLS the target process instead of merely checking
+    it. Use a non-destructive ``OpenProcess`` query (no terminate) there.
+    """
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(  # type: ignore[attr-defined]
+            PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+        )
+        if not handle:
+            return False
+        ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
+        return True
+
     try:
         os.kill(pid, 0)
         return True
@@ -161,7 +182,7 @@ def _terminate_stale_canvas(pid: int) -> None:
     if not _poll(lambda: not is_pid_alive(pid)):
         logger.warning("Stale PID %d did not exit after SIGTERM; sending SIGKILL", pid)
         with contextlib.suppress(OSError, ProcessLookupError):
-            os.kill(pid, sig.SIGKILL)
+            os.kill(pid, SIGKILL)
         _poll(lambda: not is_pid_alive(pid), timeout=2.0)
 
     with contextlib.suppress(OSError):
@@ -260,7 +281,7 @@ def ensure_server_running(port: int = DEFAULT_PORT) -> bool:
                 stale_pid,
             )
             try:
-                os.kill(stale_pid, sig.SIGKILL)
+                os.kill(stale_pid, SIGKILL)
             except (OSError, ProcessLookupError):
                 logger.debug("Stale PID %d gone before SIGKILL", stale_pid)
             if not _poll(lambda: not is_pid_alive(stale_pid), timeout=2.0):
@@ -402,7 +423,7 @@ def canvas_stop(port: int = DEFAULT_PORT) -> None:
         # Escalate to SIGKILL if SIGTERM didn't work
         logger.warning("PID %d did not exit after SIGTERM; sending SIGKILL", pid)
         with contextlib.suppress(OSError, ProcessLookupError):
-            os.kill(pid, sig.SIGKILL)
+            os.kill(pid, SIGKILL)
         _poll(lambda: not is_pid_alive(pid), timeout=2.0)
 
     # Verify port is released (allow TIME_WAIT to clear)

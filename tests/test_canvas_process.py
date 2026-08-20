@@ -11,6 +11,8 @@ import signal
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from synapse.utils import SIGKILL
+
 # ============================================================
 # PID file — absolute path
 # ============================================================
@@ -589,7 +591,7 @@ class TestStopSigkillFallback:
         # Should have sent both SIGTERM and SIGKILL
         sigs_sent = [s for _, s in kill_calls]
         assert signal.SIGTERM in sigs_sent
-        assert signal.SIGKILL in sigs_sent
+        assert SIGKILL in sigs_sent
 
 
 # ============================================================

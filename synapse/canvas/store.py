@@ -31,21 +31,54 @@ class CanvasStore:
         db_path: str | None = None,
         card_ttl: int = DEFAULT_CARD_TTL,
     ) -> None:
-        self.db_path = os.path.abspath(
-            os.path.expanduser(db_path or get_canvas_db_path())
+        raw_path = db_path or get_canvas_db_path()
+        # ":memory:" (and other sqlite3 special/URI pseudo-paths) must be
+        # passed through untouched -- os.path.abspath() would otherwise
+        # mangle them (e.g. on Windows, ":memory:" contains a colon, which
+        # is only valid as a drive separator, producing an invalid path and
+        # a sqlite3.OperationalError: unable to open database file).
+        self.db_path = (
+            raw_path
+            if raw_path == ":memory:"
+            else os.path.abspath(os.path.expanduser(raw_path))
         )
         self.card_ttl = card_ttl
         self._lock = threading.RLock()
+        # sqlite3.connect(":memory:") creates a brand-new, empty database on
+        # every call -- there is no way to share it across "connections"
+        # without either keeping one open for the lifetime of this store or
+        # using a shared-cache URI. Since this store opens a fresh
+        # connection per query, cache a single persistent connection here
+        # when using ":memory:" (used by e.g. tests/health checks) so schema
+        # and data actually persist across calls.
+        self._memory_conn: sqlite3.Connection | None = None
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
+        if self.db_path == ":memory:":
+            if self._memory_conn is None:
+                self._memory_conn = sqlite3.connect(
+                    self.db_path, timeout=10.0, check_same_thread=False
+                )
+                self._memory_conn.row_factory = sqlite3.Row
+            return self._memory_conn
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _release_connection(self, conn: sqlite3.Connection) -> None:
+        """Close a connection obtained via ``_get_connection``.
+
+        The cached ":memory:" connection must survive across calls (closing
+        it would destroy the in-memory database), so this is a no-op for it.
+        """
+        if conn is not self._memory_conn:
+            conn.close()
+
     def _init_db(self) -> None:
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        if self.db_path != ":memory:":
+            os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         with self._lock:
             conn = self._get_connection()
             try:
@@ -86,8 +119,7 @@ class CanvasStore:
                 except sqlite3.OperationalError:
                     pass  # Columns already exist
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def _now_utc(self) -> str:
         return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
 
@@ -173,8 +205,7 @@ class CanvasStore:
                 ).fetchone()
                 return self._row_to_dict(row)
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def upsert_card(
         self,
         card_id: str,
@@ -256,8 +287,7 @@ class CanvasStore:
                         template_data=template_data,
                     )
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def get_card(self, card_id: str) -> dict | None:
         """Retrieve a card by card_id."""
         with self._lock:
@@ -270,8 +300,7 @@ class CanvasStore:
                     return None
                 return self._row_to_dict(row)
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def list_cards(
         self,
         agent_id: str | None = None,
@@ -306,8 +335,7 @@ class CanvasStore:
                 rows = conn.execute(query, params).fetchall()
                 return [self._row_to_dict(row) for row in rows]
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def delete_card(self, card_id: str, agent_id: str) -> bool:
         """Delete a card. Returns False if not found or ownership check fails."""
         with self._lock:
@@ -327,8 +355,7 @@ class CanvasStore:
                 conn.commit()
                 return True
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def clear_all(self, agent_id: str | None = None) -> int:
         """Clear all cards or cards for a specific agent. Returns count deleted."""
         with self._lock:
@@ -343,8 +370,7 @@ class CanvasStore:
                 conn.commit()
                 return cursor.rowcount
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def list_tips(self) -> list[dict]:
         """List cards tagged with 'tip'. Returns list of card dicts."""
         now = self._now_utc()
@@ -360,8 +386,7 @@ class CanvasStore:
                 ).fetchall()
                 return [self._row_to_dict(row) for row in rows]
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def consume_tip(self, card_id: str) -> bool:
         """Delete a tip card by ID (no ownership check). Returns True if deleted."""
         with self._lock:
@@ -374,8 +399,7 @@ class CanvasStore:
                 conn.commit()
                 return cursor.rowcount > 0
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def cleanup_expired(self) -> int:
         """Remove expired cards from the database. Returns count removed."""
         now = self._now_utc()
@@ -389,8 +413,7 @@ class CanvasStore:
                 conn.commit()
                 return cursor.rowcount
             finally:
-                conn.close()
-
+                self._release_connection(conn)
     def count(self) -> int:
         """Return total number of non-expired cards."""
         now = self._now_utc()
@@ -403,4 +426,4 @@ class CanvasStore:
                 ).fetchone()
                 return int(row[0])
             finally:
-                conn.close()
+                self._release_connection(conn)

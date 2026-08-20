@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from synapse.utils import SIGKILL
+
 # ============================================================
 # TestShutdownStatus - Status system integration
 # ============================================================
@@ -178,7 +180,7 @@ class TestGracefulShutdownFlow:
 
             cmd_kill(args)
 
-        mock_kill.assert_called_once_with(12345, signal.SIGKILL)
+        mock_kill.assert_called_once_with(12345, SIGKILL)
 
     def test_graceful_shutdown_sends_request_first(self, mock_registry):
         """Without -f, should attempt graceful shutdown via A2A message first.
@@ -268,7 +270,7 @@ class TestGracefulShutdownFlow:
 
             cmd_kill(args)
 
-        mock_kill.assert_called_once_with(12345, signal.SIGKILL)
+        mock_kill.assert_called_once_with(12345, SIGKILL)
 
     def test_graceful_shutdown_sets_shutting_down_status(self, mock_registry):
         """Graceful shutdown should set agent status to SHUTTING_DOWN before sending request."""
@@ -332,7 +334,7 @@ class TestGracefulShutdownFlow:
         # Should have sent both SIGTERM and SIGKILL
         calls = mock_kill.call_args_list
         sigterm_calls = [c for c in calls if c[0][1] == signal.SIGTERM]
-        sigkill_calls = [c for c in calls if c[0][1] == signal.SIGKILL]
+        sigkill_calls = [c for c in calls if c[0][1] == SIGKILL]
         assert len(sigterm_calls) >= 1, "Should send SIGTERM"
         assert len(sigkill_calls) >= 1, "Should escalate to SIGKILL"
 

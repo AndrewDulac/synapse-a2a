@@ -141,7 +141,7 @@ from synapse.port_manager import (
 from synapse.registry import AgentRegistry, NameConflictError, is_port_open
 from synapse.status import PROCESSING, SHUTTING_DOWN
 from synapse.tools.a2a_helpers import _add_attachments_flag, _add_text_input_flags
-from synapse.utils import resolve_command_path
+from synapse.utils import SIGKILL, resolve_command_path
 
 # Known profiles (for shortcut detection)
 KNOWN_PROFILES = set(PORT_RANGES.keys())
@@ -202,7 +202,7 @@ def _stop_agent(registry: AgentRegistry, info: dict) -> None:
 
     if is_process_alive(pid):
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, SIGKILL)
             print(f"Escalated to SIGKILL for {agent_id} (PID: {pid})")
         except ProcessLookupError:
             pass
@@ -428,14 +428,14 @@ def cmd_kill(args: argparse.Namespace) -> None:
 
         if is_process_alive(pid):
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, SIGKILL)
                 print(f"Escalated to SIGKILL for {display_name} (PID: {pid})")
             except ProcessLookupError:
                 print(f"Process {pid} exited during escalation.")
     else:
         # Force kill or graceful disabled: use SIGKILL
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, SIGKILL)
             print(f"Killed {display_name} (PID: {pid})")
         except ProcessLookupError:
             print(f"Process {pid} not found. Cleaning up registry...")

@@ -35,6 +35,7 @@ from synapse.cli import (
     cmd_stop,
     install_skills,
 )
+from synapse.utils import SIGKILL
 
 # ==============================================================================
 # Fixtures
@@ -391,7 +392,7 @@ class TestStopAgent:
             # SIGTERM first, then SIGKILL
             assert mock_kill.call_count == 2
             mock_kill.assert_any_call(12345, signal.SIGTERM)
-            mock_kill.assert_any_call(12345, signal.SIGKILL)
+            mock_kill.assert_any_call(12345, SIGKILL)
 
         captured = capsys.readouterr()
         assert "SIGKILL" in captured.out
