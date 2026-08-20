@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
+import time
 
 import pytest
 
@@ -101,6 +102,27 @@ def _worker_register_same_name(
         queue.put(("ok", None))
     except NameConflictError as e:
         queue.put(("name_conflict", str(e)))
+    except Exception as e:  # noqa: BLE001
+        queue.put(("err", f"{type(e).__name__}: {e}"))
+
+
+def _worker_hold_registry_lock(
+    barrier: mp.Barrier,
+    active: mp.Value,
+    overlap: mp.Value,
+    queue: mp.Queue,
+) -> None:
+    """Child: hold the registry lock long enough to detect overlapping holders."""
+    try:
+        barrier.wait(timeout=10)
+        registry = AgentRegistry()
+        with registry.registry_write_lock():
+            if active.value:
+                overlap.value = 1
+            active.value += 1
+            time.sleep(0.2)
+            active.value -= 1
+        queue.put(("ok", None))
     except Exception as e:  # noqa: BLE001
         queue.put(("err", f"{type(e).__name__}: {e}"))
 
@@ -245,6 +267,32 @@ class TestRegisterLockSerialization:
         conflicts = [r for r in results if r[0] == "name_conflict"]
         assert len(oks) == 1, f"expected 1 success, got {results}"
         assert len(conflicts) == 1, f"expected 1 NameConflictError, got {results}"
+
+
+class TestRegistryLockExclusion:
+    """The registry lock must exclude concurrent processes on Windows too."""
+
+    def test_concurrent_lock_holders_do_not_overlap(self, registry_dir):
+        barrier = _MP_CTX.Barrier(2)
+        active = _MP_CTX.Value("i", 0)
+        overlap = _MP_CTX.Value("i", 0)
+        queue = _MP_CTX.Queue()
+        procs = [
+            _MP_CTX.Process(
+                target=_worker_hold_registry_lock,
+                args=(barrier, active, overlap, queue),
+            )
+            for _ in range(2)
+        ]
+        for process in procs:
+            process.start()
+        for process in procs:
+            process.join(timeout=20)
+            assert not process.is_alive(), f"child {process.pid} did not exit cleanly"
+
+        results = [queue.get_nowait() for _ in procs]
+        assert all(result[0] == "ok" for result in results), results
+        assert overlap.value == 0
 
 
 class TestLegacyCompatibility:
