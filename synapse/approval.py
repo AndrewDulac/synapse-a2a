@@ -5,6 +5,8 @@ Handles the approval prompt for initial instructions before agent startup.
 """
 
 import contextlib
+import os
+import sys
 from typing import Literal
 
 ApprovalResponse = Literal["approve", "abort", "skip"]
@@ -83,9 +85,6 @@ def prompt_for_approval(
     Returns:
         User's approval response.
     """
-    import sys
-    import termios
-
     prompt = format_approval_prompt(
         agent_id=agent_id,
         port=port,
@@ -95,6 +94,15 @@ def prompt_for_approval(
     prompt_lines = prompt.split("\n")
     for line in prompt_lines[:-1]:
         print(line)
+
+    if os.name == "nt":
+        try:
+            response = input(prompt_lines[-1])
+        except (EOFError, KeyboardInterrupt):
+            return "abort"
+        return parse_approval_response(response)
+
+    import termios
 
     # Save terminal settings before input
     stdin_fd = sys.stdin.fileno()

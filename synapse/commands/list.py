@@ -227,9 +227,24 @@ class ListCommand:
         Returns:
             Key character, escape sequence (e.g., "UP", "DOWN"), or None.
         """
-        import fcntl
-        import os
-        import select
+        if os.name == "nt":
+            try:
+                import msvcrt
+
+                if not msvcrt.kbhit():
+                    return None
+                key = msvcrt.getwch()
+                if key in ("\x00", "\xe0"):
+                    return {"H": "UP", "P": "DOWN"}.get(msvcrt.getwch())
+                return key or None
+            except Exception:  # keyboard polling must not crash the TUI
+                return None
+
+        try:
+            import fcntl
+            import select
+        except ImportError:
+            return None
 
         # Known escape sequences (bytes)
         KNOWN_SEQUENCES: dict[bytes, str] = {
