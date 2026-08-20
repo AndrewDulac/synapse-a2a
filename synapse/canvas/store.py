@@ -120,6 +120,7 @@ class CanvasStore:
                     pass  # Columns already exist
             finally:
                 self._release_connection(conn)
+
     def _now_utc(self) -> str:
         return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
 
@@ -206,6 +207,7 @@ class CanvasStore:
                 return self._row_to_dict(row)
             finally:
                 self._release_connection(conn)
+
     def upsert_card(
         self,
         card_id: str,
@@ -288,6 +290,7 @@ class CanvasStore:
                     )
             finally:
                 self._release_connection(conn)
+
     def get_card(self, card_id: str) -> dict | None:
         """Retrieve a card by card_id."""
         with self._lock:
@@ -301,6 +304,7 @@ class CanvasStore:
                 return self._row_to_dict(row)
             finally:
                 self._release_connection(conn)
+
     def list_cards(
         self,
         agent_id: str | None = None,
@@ -336,6 +340,7 @@ class CanvasStore:
                 return [self._row_to_dict(row) for row in rows]
             finally:
                 self._release_connection(conn)
+
     def delete_card(self, card_id: str, agent_id: str) -> bool:
         """Delete a card. Returns False if not found or ownership check fails."""
         with self._lock:
@@ -356,6 +361,7 @@ class CanvasStore:
                 return True
             finally:
                 self._release_connection(conn)
+
     def clear_all(self, agent_id: str | None = None) -> int:
         """Clear all cards or cards for a specific agent. Returns count deleted."""
         with self._lock:
@@ -371,6 +377,7 @@ class CanvasStore:
                 return cursor.rowcount
             finally:
                 self._release_connection(conn)
+
     def list_tips(self) -> list[dict]:
         """List cards tagged with 'tip'. Returns list of card dicts."""
         now = self._now_utc()
@@ -387,6 +394,7 @@ class CanvasStore:
                 return [self._row_to_dict(row) for row in rows]
             finally:
                 self._release_connection(conn)
+
     def consume_tip(self, card_id: str) -> bool:
         """Delete a tip card by ID (no ownership check). Returns True if deleted."""
         with self._lock:
@@ -400,6 +408,7 @@ class CanvasStore:
                 return cursor.rowcount > 0
             finally:
                 self._release_connection(conn)
+
     def cleanup_expired(self) -> int:
         """Remove expired cards from the database. Returns count removed."""
         now = self._now_utc()
@@ -414,6 +423,7 @@ class CanvasStore:
                 return cursor.rowcount
             finally:
                 self._release_connection(conn)
+
     def count(self) -> int:
         """Return total number of non-expired cards."""
         now = self._now_utc()
