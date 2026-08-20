@@ -4,11 +4,20 @@ import contextlib
 import logging
 import math
 import os
-import termios
 import time
 from collections.abc import Callable
 from re import Pattern
 from typing import Any
+
+# termios is POSIX-only; tolerate its absence so this module (and anything
+# that merely imports the ``TerminalWriter`` class, e.g. via controller.py)
+# can be loaded on Windows. Actual write/PTY methods below still require a
+# real termios module and will raise/behave per their existing except clauses
+# once ``self._termios`` is used (unchanged on POSIX).
+try:
+    import termios
+except ImportError:  # pragma: no cover - exercised only on Windows
+    termios = None  # type: ignore[assignment]
 
 from synapse.status import DONE, PROCESSING, READY, WAITING
 

@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import codecs
 import contextlib
-import fcntl
 import logging
 import math
 import os
-import pty
 import re
 import select
 import shlex
@@ -14,12 +12,26 @@ import shutil
 import signal
 import struct
 import subprocess
-import termios
 import threading
 import time
-import tty
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+
+# fcntl/pty/termios/tty are POSIX-only. Importing them lazily (and tolerating
+# their absence) lets modules that merely reference ``TerminalController`` for
+# type/class purposes (e.g. external-agent commands) load on Windows. Any
+# actual local PTY spawn/interactive path below still requires POSIX and will
+# raise a clear RuntimeError via ``_require_posix_pty`` if attempted there.
+try:
+    import fcntl
+    import pty
+    import termios
+    import tty
+except ImportError:  # pragma: no cover - exercised only on Windows
+    fcntl = None  # type: ignore[assignment]
+    pty = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
     from synapse.file_safety import FileSafetyManager
@@ -104,6 +116,24 @@ def strip_ansi(text: str) -> str:
     text = _ORPHAN_SGR_RE.sub("", text)
     text = _ORPHAN_SGR_BARE_RE.sub("", text)
     return text
+
+
+def _require_posix_pty() -> None:
+    """Raise a clear error if POSIX PTY primitives are unavailable.
+
+    Local agent spawning/interactive control relies on ``fcntl``/``pty``/
+    ``termios``/``tty`` and is currently POSIX-only (Windows support is not
+    yet implemented). Call this at the top of any PTY-spawning entry point so
+    Windows callers get an actionable message instead of an obscure
+    ``AttributeError`` on a ``None`` module.
+    """
+    if pty is None or termios is None or tty is None or fcntl is None:
+        raise RuntimeError(
+            "Local agent spawning/interactive control requires a POSIX "
+            "terminal (fcntl/pty/termios/tty) and is not yet supported on "
+            "this platform. External-agent commands (`synapse external ...`) "
+            "do not require this and remain available."
+        )
 
 
 class TerminalController(StatusObserverMixin):
@@ -527,6 +557,7 @@ class TerminalController(StatusObserverMixin):
 
     def start(self) -> None:
         """Start the controlled process in background mode with PTY."""
+        _require_posix_pty()
         self.master_fd, self.slave_fd = pty.openpty()
 
         # Set slave PTY to raw mode before spawning the child process.
@@ -1388,6 +1419,7 @@ class TerminalController(StatusObserverMixin):
         Run in interactive mode.
         Includes background thread for periodic idle detection.
         """
+        _require_posix_pty()
         self.interactive = True
         self.running = True
         with self.lock:
