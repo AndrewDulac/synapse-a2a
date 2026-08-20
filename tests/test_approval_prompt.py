@@ -12,10 +12,11 @@ class TestPromptForApproval:
     @patch("builtins.input")
     @patch("builtins.print")
     @patch("sys.stdin")
-    def test_prompt_approve(self, mock_stdin, mock_print, mock_input):
+    def test_prompt_approve(self, mock_stdin, mock_print, mock_input, monkeypatch):
         """Test approval with 'y'."""
         mock_input.return_value = "y"
         mock_stdin.fileno.return_value = 1
+        monkeypatch.setattr("os.name", "posix")
 
         with patch.dict("sys.modules", {"termios": MagicMock()}):
             termios_mock = sys.modules["termios"]
@@ -79,10 +80,13 @@ class TestPromptForApproval:
     @patch("builtins.input")
     @patch("builtins.print")
     @patch("sys.stdin")
-    def test_prompt_termios_error_on_getattr(self, mock_stdin, mock_print, mock_input):
+    def test_prompt_termios_error_on_getattr(
+        self, mock_stdin, mock_print, mock_input, monkeypatch
+    ):
         """Test termios error during tcgetattr (not a TTY)."""
         mock_input.return_value = "y"
         mock_stdin.fileno.return_value = 1
+        monkeypatch.setattr("os.name", "posix")
 
         with patch.dict("sys.modules", {"termios": MagicMock()}):
             termios_mock = sys.modules["termios"]

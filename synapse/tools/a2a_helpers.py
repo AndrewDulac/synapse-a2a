@@ -132,7 +132,14 @@ def _lookup_sender_in_registry(agent_id: str) -> dict[str, str]:
 
 
 def _get_current_tty() -> str | None:
-    """Return the TTY device name for the current process, or None."""
+    """Return the TTY device name for the current process, or None.
+
+    ``os.ttyname`` does not exist on Windows (no POSIX TTY devices), so
+    this always returns ``None`` there and callers fall back to PID-based
+    ancestry matching instead.
+    """
+    if not hasattr(os, "ttyname"):
+        return None
     for fd in (0, 1, 2):
         try:
             tty = os.ttyname(fd)

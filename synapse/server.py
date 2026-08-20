@@ -42,7 +42,7 @@ def load_profile(profile_name: str) -> dict:
     if not os.path.exists(profile_path):
         raise FileNotFoundError(f"Profile {profile_name} not found")
 
-    with open(profile_path) as f:
+    with open(profile_path, encoding="utf-8") as f:
         result = yaml.safe_load(f)
         if not isinstance(result, dict):
             raise ValueError(f"Profile {profile_name} must be a dictionary")

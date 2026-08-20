@@ -2272,7 +2272,7 @@ def cmd_run_interactive(
         print(f"Profile '{profile}' not found")
         sys.exit(1)
 
-    with open(profile_path) as f:
+    with open(profile_path, encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
     command = config.get("command")

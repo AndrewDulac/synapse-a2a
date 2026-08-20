@@ -19,7 +19,7 @@ PROFILES_DIR = Path(__file__).resolve().parent.parent / "synapse" / "profiles"
 @pytest.fixture
 def claude_profile() -> dict:
     """Load the Claude Code profile YAML."""
-    with open(PROFILES_DIR / "claude.yaml") as f:
+    with open(PROFILES_DIR / "claude.yaml", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
