@@ -130,6 +130,11 @@ class TestA2AClientDiscover:
 
         responses.add(
             responses.GET,
+            "http://remote.example.com/.well-known/agent-card.json",
+            status=404,
+        )
+        responses.add(
+            responses.GET,
             "http://remote.example.com/.well-known/agent.json",
             json=agent_card,
             status=200,
@@ -140,6 +145,29 @@ class TestA2AClientDiscover:
         assert agent is not None
         assert agent.name == "Remote Agent"
         assert agent.alias == "remote"
+
+    @responses.activate
+    def test_discover_tries_agent_card_then_legacy_path(self, a2a_client):
+        responses.add(
+            responses.GET,
+            "http://remote.example.com/.well-known/agent-card.json",
+            status=404,
+        )
+        responses.add(
+            responses.GET,
+            "http://remote.example.com/.well-known/agent.json",
+            json={"name": "Legacy Agent"},
+            status=200,
+        )
+
+        agent = a2a_client.discover("http://remote.example.com")
+
+        assert agent is not None
+        assert agent.name == "Legacy Agent"
+        assert [call.request.url for call in responses.calls] == [
+            "http://remote.example.com/.well-known/agent-card.json",
+            "http://remote.example.com/.well-known/agent.json",
+        ]
 
     @responses.activate
     def test_discover_agent_not_found(self, a2a_client):
@@ -591,6 +619,37 @@ class TestA2AClientSendMessage:
         """Should return None when agent not found."""
         task = a2a_client.send_message("nonexistent", "Hello")
         assert task is None
+
+    @responses.activate
+    def test_send_message_v1_profile(self, a2a_client, external_registry, monkeypatch):
+        external_registry.add(
+            ExternalAgent(
+                name="Hermes",
+                url="http://hermes.example.com",
+                alias="hermes",
+                rpc_path="/",
+                method_prefix="message/",
+                auth_type="bearer",
+                auth_token_env="HERMES_TOKEN",
+            )
+        )
+        monkeypatch.setenv("HERMES_TOKEN", "secret-token")
+        responses.add(
+            responses.POST,
+            "http://hermes.example.com/",
+            json={"result": {"id": "hermes-task", "status": "submitted"}},
+            status=200,
+        )
+
+        task = a2a_client.send_message("hermes", "Hello Hermes")
+
+        assert task is not None
+        assert task.id == "hermes-task"
+        request = responses.calls[0].request
+        assert request.headers["Authorization"] == "Bearer secret-token"
+        body = json.loads(request.body)
+        assert body["method"] == "message/send"
+        assert body["params"]["message"]["parts"][0]["text"] == "Hello Hermes"
 
 
 class TestA2AClientWaitForCompletion:

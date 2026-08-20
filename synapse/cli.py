@@ -4088,6 +4088,20 @@ External agents are non-local agents accessible via HTTP/HTTPS.""",
     p_ext_add = external_subparsers.add_parser("add", help="Add an external A2A agent")
     p_ext_add.add_argument("url", help="Agent URL (e.g., https://agent.example.com)")
     p_ext_add.add_argument("--alias", "-a", help="Short alias for the agent")
+    p_ext_add.add_argument(
+        "--rpc-path", default="", help="RPC endpoint path (for example, /)"
+    )
+    p_ext_add.add_argument(
+        "--method-profile",
+        choices=("a2a-v1", "legacy"),
+        default="legacy",
+        help="External A2A method naming profile",
+    )
+    p_ext_add.add_argument(
+        "--auth-bearer-env",
+        metavar="ENV_VAR",
+        help="Environment variable containing a bearer token",
+    )
     p_ext_add.set_defaults(func=cmd_external_add)
 
     # external list

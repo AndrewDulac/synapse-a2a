@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -67,6 +68,15 @@ class ExternalAgent:
     added_at: str = ""
     last_seen: str = ""
     alias: str = ""  # Short name for @alias syntax
+    rpc_path: str = ""
+    method_prefix: str = "tasks/"
+    send_method: str | None = None
+    list_method: str | None = None
+    get_method: str | None = None
+    stream_method: str | None = None
+    cancel_method: str | None = None
+    auth_type: str | None = None
+    auth_token_env: str | None = None
 
     def __post_init__(self) -> None:
         if not self.added_at:
@@ -213,7 +223,15 @@ class A2AClient:
         """Extract read timeout in seconds from timeout config."""
         return self.timeout[1] if isinstance(self.timeout, tuple) else self.timeout
 
-    def discover(self, url: str, alias: str | None = None) -> ExternalAgent | None:
+    def discover(
+        self,
+        url: str,
+        alias: str | None = None,
+        rpc_path: str = "",
+        method_prefix: str = "tasks/",
+        auth_type: str | None = None,
+        auth_token_env: str | None = None,
+    ) -> ExternalAgent | None:
         """
         Discover an agent by fetching its Agent Card.
 
@@ -226,8 +244,19 @@ class A2AClient:
         """
         try:
             # Fetch Agent Card
-            agent_card_url = urljoin(url.rstrip("/") + "/", ".well-known/agent.json")
-            response = requests.get(agent_card_url, timeout=self.timeout)
+            headers = self._auth_headers(auth_type, auth_token_env)
+            response = None
+            for card_path in (
+                ".well-known/agent-card.json",
+                ".well-known/agent.json",
+            ):
+                agent_card_url = urljoin(url.rstrip("/") + "/", card_path)
+                response = requests.get(
+                    agent_card_url, headers=headers, timeout=self.timeout
+                )
+                if response.status_code != 404:
+                    break
+            assert response is not None
             response.raise_for_status()
 
             card = response.json()
@@ -239,6 +268,10 @@ class A2AClient:
                 capabilities=card.get("capabilities", {}),
                 skills=card.get("skills", []),
                 alias=alias or card.get("name", "agent").lower().replace(" ", "-"),
+                rpc_path=rpc_path,
+                method_prefix=method_prefix,
+                auth_type=auth_type,
+                auth_token_env=auth_token_env,
             )
 
             # Register the agent
@@ -249,6 +282,38 @@ class A2AClient:
         except requests.exceptions.RequestException as e:
             print(f"Failed to discover agent at {url}: {e}")
             return None
+
+    @staticmethod
+    def _auth_headers(
+        auth_type: str | None, auth_token_env: str | None
+    ) -> dict[str, str]:
+        if auth_type == "bearer" and auth_token_env:
+            token = os.environ.get(auth_token_env)
+            if token:
+                return {"Authorization": "Bearer " + token}
+        return {}
+
+    @staticmethod
+    def _method(agent: ExternalAgent, operation: str) -> str:
+        override = getattr(agent, f"{operation}_method")
+        return override or f"{agent.method_prefix.rstrip('/')}/{operation}"
+
+    @classmethod
+    def _external_url(cls, agent: ExternalAgent, operation: str) -> str:
+        if agent.rpc_path:
+            return urljoin(agent.url.rstrip("/") + "/", agent.rpc_path.lstrip("/"))
+        return urljoin(agent.url.rstrip("/") + "/", cls._method(agent, operation))
+
+    @staticmethod
+    def _json_rpc_enabled(agent: ExternalAgent) -> bool:
+        return bool(
+            agent.rpc_path
+            or agent.method_prefix != "tasks/"
+            or any(
+                getattr(agent, f"{operation}_method")
+                for operation in ("send", "list", "get", "stream", "cancel")
+            )
+        )
 
     def send_to_local(
         self,
@@ -649,15 +714,25 @@ class A2AClient:
             # Create A2A message
             a2a_message = A2AMessage.from_text(message)
 
-            # Send to /tasks/send
-            url = urljoin(agent.url.rstrip("/") + "/", "tasks/send")
+            url = self._external_url(agent, "send")
+            headers = self._auth_headers(agent.auth_type, agent.auth_token_env)
+            payload: dict[str, Any] = {"message": asdict(a2a_message)}
+            if self._json_rpc_enabled(agent):
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": "synapse",
+                    "method": self._method(agent, "send"),
+                    "params": payload,
+                }
             response = requests.post(
-                url, json={"message": asdict(a2a_message)}, timeout=self.timeout
+                url, json=payload, headers=headers, timeout=self.timeout
             )
             response.raise_for_status()
 
             result = response.json()
-            task_data = result.get("task", result)
+            task_data = result.get("task", result.get("result", result))
+            if isinstance(task_data, dict):
+                task_data = task_data.get("task", task_data)
 
             task = A2ATask.from_dict(task_data)
 
@@ -681,11 +756,29 @@ class A2AClient:
             return None
 
         try:
-            url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}")
-            response = requests.get(url, timeout=self.timeout)
+            headers = self._auth_headers(agent.auth_type, agent.auth_token_env)
+            if self._json_rpc_enabled(agent):
+                url = self._external_url(agent, "get")
+                response = requests.post(
+                    url,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": task_id,
+                        "method": self._method(agent, "get"),
+                        "params": {"id": task_id},
+                    },
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+            else:
+                url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}")
+                response = requests.get(url, headers=headers, timeout=self.timeout)
             response.raise_for_status()
 
             data = response.json()
+            data = data.get("result", data)
+            if isinstance(data, dict):
+                data = data.get("task", data)
             return A2ATask.from_dict(data, fallback_id=task_id)
 
         except requests.exceptions.RequestException as e:
@@ -699,8 +792,25 @@ class A2AClient:
             return False
 
         try:
-            url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}/cancel")
-            response = requests.post(url, timeout=self.timeout)
+            headers = self._auth_headers(agent.auth_type, agent.auth_token_env)
+            if self._json_rpc_enabled(agent):
+                url = self._external_url(agent, "cancel")
+                response = requests.post(
+                    url,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": task_id,
+                        "method": self._method(agent, "cancel"),
+                        "params": {"id": task_id},
+                    },
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+            else:
+                url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}/cancel")
+                response = requests.post(
+                    url, headers=headers, timeout=self.timeout
+                )
             response.raise_for_status()
             return True
 
