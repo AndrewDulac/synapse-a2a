@@ -71,15 +71,19 @@ def _worker_allocate(
         # the parent process holds the agent for its lifetime, so the
         # entries persist. Suppress atexit in this short-lived test child
         # so the placeholder survives child exit for the parent to verify.
-        import atexit
-
-        atexit.register = lambda *a, **kw: None  # type: ignore[assignment]
         barrier.wait(timeout=10)
         registry = AgentRegistry()
+        import atexit
+
+        register = atexit.register
+        atexit.register = lambda *a, **kw: None  # type: ignore[assignment]
         port_manager = PortManager(registry)
-        port, agent_id = port_manager.allocate_and_register(
-            agent_type, name=name, pid=parent_pid
-        )
+        try:
+            port, agent_id = port_manager.allocate_and_register(
+                agent_type, name=name, pid=parent_pid
+            )
+        finally:
+            atexit.register = register  # type: ignore[assignment]
         queue.put(("ok", port, agent_id, None))
     except Exception as e:  # noqa: BLE001 — propagating any failure to parent
         queue.put(("err", None, None, f"{type(e).__name__}: {e}"))
@@ -138,18 +142,16 @@ def _run_parallel(targets: list[tuple], barrier_parties: int) -> list:
     queue are appended automatically.
     """
     barrier = _MP_CTX.Barrier(barrier_parties)
-    queue = _MP_CTX.Queue()
+    queue = _MP_CTX.SimpleQueue()
     procs = [
         _MP_CTX.Process(target=fn, args=(*args, barrier, queue)) for fn, args in targets
     ]
     for p in procs:
         p.start()
+    results = [queue.get() for _ in procs]
     for p in procs:
         p.join(timeout=20)
         assert not p.is_alive(), f"child {p.pid} did not exit cleanly"
-    results = []
-    while not queue.empty():
-        results.append(queue.get_nowait())
     return results
 
 
@@ -276,7 +278,7 @@ class TestRegistryLockExclusion:
         barrier = _MP_CTX.Barrier(2)
         active = _MP_CTX.Value("i", 0)
         overlap = _MP_CTX.Value("i", 0)
-        queue = _MP_CTX.Queue()
+        queue = _MP_CTX.SimpleQueue()
         procs = [
             _MP_CTX.Process(
                 target=_worker_hold_registry_lock,
@@ -286,11 +288,11 @@ class TestRegistryLockExclusion:
         ]
         for process in procs:
             process.start()
+        results = [queue.get() for _ in procs]
         for process in procs:
             process.join(timeout=20)
             assert not process.is_alive(), f"child {process.pid} did not exit cleanly"
 
-        results = [queue.get_nowait() for _ in procs]
         assert all(result[0] == "ok" for result in results), results
         assert overlap.value == 0
 
