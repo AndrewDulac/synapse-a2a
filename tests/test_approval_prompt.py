@@ -114,3 +114,12 @@ class TestPromptForApproval:
 
             assert result == "approve"
             # Should not raise exception
+
+    @patch("builtins.input")
+    @patch("builtins.print")
+    def test_prompt_windows_uses_plain_input(self, mock_print, mock_input, monkeypatch):
+        """Windows approval does not require POSIX terminal APIs."""
+        mock_input.return_value = "n"
+        monkeypatch.setattr("os.name", "nt")
+        with patch.dict("sys.modules", {"termios": None}):
+            assert prompt_for_approval("agent-id", 8000) == "abort"
