@@ -808,9 +808,7 @@ class A2AClient:
                 )
             else:
                 url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}/cancel")
-                response = requests.post(
-                    url, headers=headers, timeout=self.timeout
-                )
+                response = requests.post(url, headers=headers, timeout=self.timeout)
             response.raise_for_status()
             return True
 
