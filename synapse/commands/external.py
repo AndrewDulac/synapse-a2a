@@ -69,11 +69,21 @@ def cmd_external_send(args: argparse.Namespace) -> None:
     """Send a message to an external A2A agent."""
     client = get_client()
 
-    task = client.send_message(args.alias, args.message, wait_for_completion=args.wait)
+    timeout = getattr(args, "timeout", 60)
+    task = client.send_message(
+        args.alias,
+        args.message,
+        wait_for_completion=args.wait,
+        timeout=timeout,
+        context_id=getattr(args, "context_id", None),
+        continue_conversation=not getattr(args, "new_context", False),
+    )
 
     if task:
         print(f"Task ID: {task.id}")
         print(f"Status: {task.status}")
+        if task.context_id:
+            print(f"Context ID: {task.context_id}")
         if task.artifacts:
             print("Artifacts:")
             for artifact in task.artifacts:

@@ -4122,6 +4122,26 @@ External agents are non-local agents accessible via HTTP/HTTPS.""",
     p_ext_send.add_argument(
         "--wait", "-w", action="store_true", help="Wait for completion"
     )
+    p_ext_send.add_argument(
+        "--timeout",
+        type=int,
+        default=60,
+        help="Seconds to wait for completion when --wait is set (default: 60)",
+    )
+    p_ext_send.add_argument(
+        "--new-context",
+        action="store_true",
+        help=(
+            "Start a fresh conversation instead of continuing the agent's "
+            "last thread (by default, sends automatically continue the "
+            "same context_id as the previous send to this alias)"
+        ),
+    )
+    p_ext_send.add_argument(
+        "--context-id",
+        default=None,
+        help="Explicit context_id to use, overriding the persisted last one",
+    )
     p_ext_send.set_defaults(func=cmd_external_send)
 
     # external info

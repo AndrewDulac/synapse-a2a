@@ -32,7 +32,7 @@ class TestA2AMessage:
 
         assert msg.role == "user"
         assert len(msg.parts) == 1
-        assert msg.parts[0]["type"] == "text"
+        assert msg.parts[0]["mediaType"] == "text/plain"
         assert msg.parts[0]["text"] == "Hello, World!"
 
     def test_from_text_preserves_special_characters(self):
@@ -621,6 +621,80 @@ class TestA2AClientSendMessage:
         assert task is None
 
     @responses.activate
+    def test_send_message_persists_and_reuses_context_id(
+        self, a2a_client, external_registry
+    ):
+        """A returned contextId should be persisted and auto-reused on the
+        next send to the same alias, so follow-up messages continue the
+        same conversation thread instead of starting a fresh one."""
+        external_registry.add(
+            ExternalAgent(
+                name="External", url="http://external.example.com", alias="ext"
+            )
+        )
+
+        responses.add(
+            responses.POST,
+            "http://external.example.com/tasks/send",
+            json={
+                "task": {
+                    "id": "ext-task-1",
+                    "status": "submitted",
+                    "contextId": "ctx-abc",
+                }
+            },
+            status=200,
+        )
+
+        task = a2a_client.send_message("ext", "Hello external!")
+        assert task is not None
+        assert task.context_id == "ctx-abc"
+        assert external_registry.get("ext").last_context_id == "ctx-abc"
+
+        # First request should not have sent a contextId (fresh conversation).
+        first_body = json.loads(responses.calls[0].request.body)
+        assert "contextId" not in first_body["message"]
+
+        responses.add(
+            responses.POST,
+            "http://external.example.com/tasks/send",
+            json={"task": {"id": "ext-task-2", "status": "submitted"}},
+            status=200,
+        )
+
+        a2a_client.send_message("ext", "Follow-up message")
+
+        second_body = json.loads(responses.calls[1].request.body)
+        assert second_body["message"]["contextId"] == "ctx-abc"
+
+    @responses.activate
+    def test_send_message_new_context_skips_persisted_id(
+        self, a2a_client, external_registry
+    ):
+        """continue_conversation=False (CLI --new-context) should force a
+        fresh conversation even when a prior context_id is persisted."""
+        external_registry.add(
+            ExternalAgent(
+                name="External",
+                url="http://external.example.com",
+                alias="ext",
+                last_context_id="ctx-old",
+            )
+        )
+
+        responses.add(
+            responses.POST,
+            "http://external.example.com/tasks/send",
+            json={"task": {"id": "ext-task-1", "status": "submitted"}},
+            status=200,
+        )
+
+        a2a_client.send_message("ext", "Hello", continue_conversation=False)
+
+        body = json.loads(responses.calls[0].request.body)
+        assert "contextId" not in body["message"]
+
+    @responses.activate
     def test_send_message_v1_profile(self, a2a_client, external_registry, monkeypatch):
         external_registry.add(
             ExternalAgent(
@@ -649,7 +723,69 @@ class TestA2AClientSendMessage:
         assert request.headers["Authorization"] == "Bearer secret-token"
         body = json.loads(request.body)
         assert body["method"] == "message/send"
-        assert body["params"]["message"]["parts"][0]["text"] == "Hello Hermes"
+        assert body["params"]["message"]["parts"][0] == {
+            "text": "Hello Hermes",
+            "mediaType": "text/plain",
+        }
+
+    @responses.activate
+    def test_v1_task_operations_use_standard_methods(
+        self, a2a_client, external_registry, monkeypatch
+    ):
+        external_registry.add(
+            ExternalAgent(
+                name="Hermes",
+                url="http://hermes.example.com",
+                alias="hermes",
+                rpc_path="/",
+                method_prefix="message/",
+                auth_type="bearer",
+                auth_token_env="HERMES_TOKEN",
+            )
+        )
+        monkeypatch.setenv("HERMES_TOKEN", "secret-token")
+        responses.add(
+            responses.POST,
+            "http://hermes.example.com/",
+            json={"result": {"id": "hermes-task", "status": {"state": "TASK_STATE_COMPLETED"}}},
+            status=200,
+        )
+
+        task = a2a_client.get_task("hermes", "hermes-task")
+
+        assert task is not None
+        assert task.status == "TASK_STATE_COMPLETED"
+        request = responses.calls[0].request
+        assert json.loads(request.body)["method"] == "tasks/get"
+
+    @responses.activate
+    def test_list_tasks_uses_standard_method(
+        self, a2a_client, external_registry, monkeypatch
+    ):
+        external_registry.add(
+            ExternalAgent(
+                name="Hermes",
+                url="http://hermes.example.com",
+                alias="hermes",
+                rpc_path="/",
+                method_prefix="message/",
+                auth_type="bearer",
+                auth_token_env="HERMES_TOKEN",
+            )
+        )
+        monkeypatch.setenv("HERMES_TOKEN", "secret-token")
+        responses.add(
+            responses.POST,
+            "http://hermes.example.com/",
+            json={"result": {"tasks": [{"id": "hermes-task", "status": "completed"}]}},
+            status=200,
+        )
+
+        tasks = a2a_client.list_tasks("hermes")
+
+        assert [task.id for task in tasks] == ["hermes-task"]
+        request = responses.calls[0].request
+        assert json.loads(request.body)["method"] == "tasks/list"
 
 
 class TestA2AClientWaitForCompletion:
