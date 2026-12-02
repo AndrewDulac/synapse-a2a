@@ -24,7 +24,7 @@ import yaml
 @pytest.fixture
 def codex_profile() -> dict:
     path = Path(__file__).parent.parent / "synapse" / "profiles" / "codex.yaml"
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 

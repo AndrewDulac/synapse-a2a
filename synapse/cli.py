@@ -141,7 +141,7 @@ from synapse.port_manager import (
 from synapse.registry import AgentRegistry, NameConflictError, is_port_open
 from synapse.status import PROCESSING, SHUTTING_DOWN
 from synapse.tools.a2a_helpers import _add_attachments_flag, _add_text_input_flags
-from synapse.utils import resolve_command_path
+from synapse.utils import SIGKILL, resolve_command_path
 
 # Known profiles (for shortcut detection)
 KNOWN_PROFILES = set(PORT_RANGES.keys())
@@ -202,7 +202,7 @@ def _stop_agent(registry: AgentRegistry, info: dict) -> None:
 
     if is_process_alive(pid):
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, SIGKILL)
             print(f"Escalated to SIGKILL for {agent_id} (PID: {pid})")
         except ProcessLookupError:
             pass
@@ -428,14 +428,14 @@ def cmd_kill(args: argparse.Namespace) -> None:
 
         if is_process_alive(pid):
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, SIGKILL)
                 print(f"Escalated to SIGKILL for {display_name} (PID: {pid})")
             except ProcessLookupError:
                 print(f"Process {pid} exited during escalation.")
     else:
         # Force kill or graceful disabled: use SIGKILL
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, SIGKILL)
             print(f"Killed {display_name} (PID: {pid})")
         except ProcessLookupError:
             print(f"Process {pid} not found. Cleaning up registry...")
@@ -2272,7 +2272,7 @@ def cmd_run_interactive(
         print(f"Profile '{profile}' not found")
         sys.exit(1)
 
-    with open(profile_path) as f:
+    with open(profile_path, encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
     command = config.get("command")
@@ -4088,6 +4088,20 @@ External agents are non-local agents accessible via HTTP/HTTPS.""",
     p_ext_add = external_subparsers.add_parser("add", help="Add an external A2A agent")
     p_ext_add.add_argument("url", help="Agent URL (e.g., https://agent.example.com)")
     p_ext_add.add_argument("--alias", "-a", help="Short alias for the agent")
+    p_ext_add.add_argument(
+        "--rpc-path", default="", help="RPC endpoint path (for example, /)"
+    )
+    p_ext_add.add_argument(
+        "--method-profile",
+        choices=("a2a-v1", "legacy"),
+        default="legacy",
+        help="External A2A method naming profile",
+    )
+    p_ext_add.add_argument(
+        "--auth-bearer-env",
+        metavar="ENV_VAR",
+        help="Environment variable containing a bearer token",
+    )
     p_ext_add.set_defaults(func=cmd_external_add)
 
     # external list
@@ -4107,6 +4121,26 @@ External agents are non-local agents accessible via HTTP/HTTPS.""",
     p_ext_send.add_argument("message", help="Message to send")
     p_ext_send.add_argument(
         "--wait", "-w", action="store_true", help="Wait for completion"
+    )
+    p_ext_send.add_argument(
+        "--timeout",
+        type=int,
+        default=60,
+        help="Seconds to wait for completion when --wait is set (default: 60)",
+    )
+    p_ext_send.add_argument(
+        "--new-context",
+        action="store_true",
+        help=(
+            "Start a fresh conversation instead of continuing the agent's "
+            "last thread (by default, sends automatically continue the "
+            "same context_id as the previous send to this alias)"
+        ),
+    )
+    p_ext_send.add_argument(
+        "--context-id",
+        default=None,
+        help="Explicit context_id to use, overriding the persisted last one",
     )
     p_ext_send.set_defaults(func=cmd_external_send)
 

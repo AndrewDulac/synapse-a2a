@@ -106,6 +106,10 @@ COMPLETED_TASK_STATES: frozenset[str] = frozenset(
         "completed",
         "failed",
         "canceled",
+        "TASK_STATE_COMPLETED",
+        "TASK_STATE_FAILED",
+        "TASK_STATE_CANCELED",
+        "TASK_STATE_REJECTED",
     }
 )
 

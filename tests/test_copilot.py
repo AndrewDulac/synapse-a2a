@@ -45,7 +45,7 @@ class TestCopilotProfile:
     @pytest.fixture
     def profile(self, profile_path):
         """Load Copilot profile."""
-        with open(profile_path) as f:
+        with open(profile_path, encoding="utf-8") as f:
             return yaml.safe_load(f)
 
     def test_profile_exists(self, profile_path):

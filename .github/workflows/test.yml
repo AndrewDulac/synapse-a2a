@@ -44,3 +44,17 @@ jobs:
 
       - name: Run tests
         run: uv run pytest -v
+
+  windows-startup:
+    name: Windows startup regression tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.3.2
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+      - name: Install dependencies
+        run: uv sync --group dev
+      - name: Run Windows startup tests
+        run: uv run pytest tests/test_windows_startup.py -v

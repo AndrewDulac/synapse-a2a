@@ -59,7 +59,27 @@ def get_valid_uds_path(uds_path: str | None) -> str | None:
 
 
 def is_process_running(pid: int) -> bool:
-    """Check if a process is still running."""
+    """Check if a process is still running.
+
+    On POSIX, ``os.kill(pid, 0)`` is a documented no-op existence check.
+    On Windows, ``os.kill`` has no signal-0 concept: CPython maps any
+    non-CTRL_* signal (including 0) to ``TerminateProcess`` via
+    ``OpenProcess(PROCESS_ALL_ACCESS, ...)``, so calling this with 0 on
+    Windows actually KILLS the target process instead of merely checking
+    it. Use a non-destructive ``OpenProcess`` query (no terminate) there.
+    """
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(  # type: ignore[attr-defined]
+            PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+        )
+        if not handle:
+            return False
+        ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
+        return True
+
     try:
         os.kill(pid, 0)  # Signal 0 only checks existence
         return True
@@ -89,39 +109,51 @@ class AgentRegistry:
 
     @contextmanager
     def registry_write_lock(self) -> Iterator[None]:
-        """Cross-process lock (fcntl.flock) for registry-wide write operations.
+        """Cross-process lock for registry-wide write operations.
 
         Public so port allocation (PortManager.allocate_and_register) can
         synchronize free-port discovery and placeholder registration as a
         single atomic step — preventing the parallel-spawn race in #715.
 
-        The flock is per-fd and not re-entrant via re-acquisition on the same
+        The lock is per-fd and not re-entrant via re-acquisition on the same
         path: callers that already hold this lock must use ``_register_locked``
         instead of ``register``.
         """
         self.registry_dir.mkdir(parents=True, exist_ok=True)
         with open(self._lock_file, "a+") as lock_file:
             try:
-                try:
-                    import fcntl
+                import portalocker
+            except ImportError:
+                portalocker = None
 
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-                except (ImportError, OSError) as e:
-                    # Best effort on non-POSIX; continue without hard-failing.
-                    if isinstance(e, OSError) and e.errno not in (
-                        errno.ENOSYS,
-                        errno.EBADF,
-                    ):
-                        raise
-                yield
-            finally:
-                with contextlib.suppress(Exception):
+            try:
+                if portalocker is not None:
+                    portalocker.lock(lock_file, portalocker.LOCK_EX)
+                else:
+                    # Defense in depth if the required portalocker dependency
+                    # is unavailable: retain the legacy POSIX best-effort path.
                     try:
                         import fcntl
 
-                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-                    except (ImportError, OSError):
-                        pass
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                    except (ImportError, OSError) as e:
+                        if isinstance(e, OSError) and e.errno not in (
+                            errno.ENOSYS,
+                            errno.EBADF,
+                        ):
+                            raise
+                yield
+            finally:
+                with contextlib.suppress(Exception):
+                    if portalocker is not None:
+                        portalocker.unlock(lock_file)
+                    else:
+                        try:
+                            import fcntl
+
+                            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                        except (ImportError, OSError):
+                            pass
 
     def _is_name_taken_locked(
         self, name: str, exclude_agent_id: str | None = None

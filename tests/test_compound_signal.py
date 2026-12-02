@@ -411,7 +411,7 @@ class TestWaitingFreshOutput:
             / "profiles"
             / "claude.yaml"
         )
-        with open(profile_path) as f:
+        with open(profile_path, encoding="utf-8") as f:
             profile = yaml.safe_load(f)
 
         # After fix, waiting_detection should be enabled (not commented out)
@@ -429,7 +429,7 @@ class TestWaitingFreshOutput:
 
 
 def _load_profile_regex(agent: str) -> str:
-    with open(PROFILES_DIR / f"{agent}.yaml") as f:
+    with open(PROFILES_DIR / f"{agent}.yaml", encoding="utf-8") as f:
         return yaml.safe_load(f)["waiting_detection"]["regex"]
 
 

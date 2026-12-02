@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -67,6 +68,16 @@ class ExternalAgent:
     added_at: str = ""
     last_seen: str = ""
     alias: str = ""  # Short name for @alias syntax
+    rpc_path: str = ""
+    method_prefix: str = "tasks/"
+    send_method: str | None = None
+    list_method: str | None = None
+    get_method: str | None = None
+    stream_method: str | None = None
+    cancel_method: str | None = None
+    auth_type: str | None = None
+    auth_token_env: str | None = None
+    last_context_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.added_at:
@@ -82,11 +93,16 @@ class A2AMessage:
 
     role: str = "user"
     parts: list[dict[str, Any]] = field(default_factory=list)
+    context_id: str | None = None
 
     @classmethod
-    def from_text(cls, text: str) -> A2AMessage:
+    def from_text(cls, text: str, context_id: str | None = None) -> A2AMessage:
         """Create a message from plain text"""
-        return cls(role="user", parts=[{"type": "text", "text": text}])
+        return cls(
+            role="user",
+            parts=[{"text": text, "mediaType": "text/plain"}],
+            context_id=context_id,
+        )
 
 
 @dataclass
@@ -99,17 +115,22 @@ class A2ATask:
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""
+    context_id: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], fallback_id: str = "") -> A2ATask:
         """Create an A2ATask from a dictionary response."""
+        status = data.get("status", "unknown")
+        if isinstance(status, dict):
+            status = status.get("state", "unknown")
         return cls(
-            id=data.get("id", fallback_id),
-            status=data.get("status", "unknown"),
+            id=data.get("id", data.get("taskId", fallback_id)),
+            status=status,
             message=data.get("message"),
             artifacts=data.get("artifacts", []),
-            created_at=data.get("created_at", ""),
-            updated_at=data.get("updated_at", ""),
+            created_at=data.get("created_at", data.get("createdAt", "")),
+            updated_at=data.get("updated_at", data.get("lastModified", "")),
+            context_id=data.get("contextId", data.get("context_id")),
         )
 
 
@@ -193,6 +214,20 @@ class ExternalAgentRegistry:
                 self._cache[alias].last_seen = get_iso_timestamp()
                 self._save(self._cache[alias])
 
+    def update_last_context(self, alias: str, context_id: str | None) -> None:
+        """Persist the most recent conversation context_id for an alias.
+
+        Lets follow-up `external send` calls continue the same A2A
+        conversation/thread by default instead of starting a fresh one
+        each time (which forces the remote agent to re-bootstrap context).
+        """
+        if not context_id:
+            return
+        with self._lock:
+            if alias in self._cache:
+                self._cache[alias].last_context_id = context_id
+                self._save(self._cache[alias])
+
 
 # ============================================================
 # A2A Client
@@ -213,7 +248,15 @@ class A2AClient:
         """Extract read timeout in seconds from timeout config."""
         return self.timeout[1] if isinstance(self.timeout, tuple) else self.timeout
 
-    def discover(self, url: str, alias: str | None = None) -> ExternalAgent | None:
+    def discover(
+        self,
+        url: str,
+        alias: str | None = None,
+        rpc_path: str = "",
+        method_prefix: str = "tasks/",
+        auth_type: str | None = None,
+        auth_token_env: str | None = None,
+    ) -> ExternalAgent | None:
         """
         Discover an agent by fetching its Agent Card.
 
@@ -226,8 +269,19 @@ class A2AClient:
         """
         try:
             # Fetch Agent Card
-            agent_card_url = urljoin(url.rstrip("/") + "/", ".well-known/agent.json")
-            response = requests.get(agent_card_url, timeout=self.timeout)
+            headers = self._auth_headers(auth_type, auth_token_env)
+            response = None
+            for card_path in (
+                ".well-known/agent-card.json",
+                ".well-known/agent.json",
+            ):
+                agent_card_url = urljoin(url.rstrip("/") + "/", card_path)
+                response = requests.get(
+                    agent_card_url, headers=headers, timeout=self.timeout
+                )
+                if response.status_code != 404:
+                    break
+            assert response is not None
             response.raise_for_status()
 
             card = response.json()
@@ -239,6 +293,10 @@ class A2AClient:
                 capabilities=card.get("capabilities", {}),
                 skills=card.get("skills", []),
                 alias=alias or card.get("name", "agent").lower().replace(" ", "-"),
+                rpc_path=rpc_path,
+                method_prefix=method_prefix,
+                auth_type=auth_type,
+                auth_token_env=auth_token_env,
             )
 
             # Register the agent
@@ -249,6 +307,57 @@ class A2AClient:
         except requests.exceptions.RequestException as e:
             print(f"Failed to discover agent at {url}: {e}")
             return None
+
+    @staticmethod
+    def _auth_headers(
+        auth_type: str | None, auth_token_env: str | None, json_rpc: bool = False
+    ) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if json_rpc:
+            # Some external A2A servers (e.g. Hermes) enforce the A2A v1.0
+            # JSON-RPC transport strictly: a vendor media type instead of the
+            # generic "application/json" that requests.post(..., json=...)
+            # would otherwise default to, plus an explicit protocol version.
+            headers["Content-Type"] = "application/a2a+json"
+            headers["A2A-Version"] = "1.0"
+        if auth_type == "bearer" and auth_token_env:
+            token = os.environ.get(auth_token_env)
+            if token:
+                headers["Authorization"] = "Bearer " + token
+        return headers
+
+    @staticmethod
+    def _method(agent: ExternalAgent, operation: str) -> str:
+        if agent.rpc_path:
+            standard_methods = {
+                "send": "message/send",
+                "stream": "message/stream",
+                "get": "tasks/get",
+                "list": "tasks/list",
+                "cancel": "tasks/cancel",
+                "subscribe": "tasks/subscribe",
+            }
+            if operation in standard_methods:
+                return standard_methods[operation]
+        override = getattr(agent, f"{operation}_method")
+        return override or f"{agent.method_prefix.rstrip('/')}/{operation}"
+
+    @classmethod
+    def _external_url(cls, agent: ExternalAgent, operation: str) -> str:
+        if agent.rpc_path:
+            return urljoin(agent.url.rstrip("/") + "/", agent.rpc_path.lstrip("/"))
+        return urljoin(agent.url.rstrip("/") + "/", cls._method(agent, operation))
+
+    @staticmethod
+    def _json_rpc_enabled(agent: ExternalAgent) -> bool:
+        return bool(
+            agent.rpc_path
+            or agent.method_prefix != "tasks/"
+            or any(
+                getattr(agent, f"{operation}_method")
+                for operation in ("send", "list", "get", "stream", "cancel")
+            )
+        )
 
     def send_to_local(
         self,
@@ -627,6 +736,8 @@ class A2AClient:
         message: str,
         wait_for_completion: bool = False,
         timeout: int = 60,
+        context_id: str | None = None,
+        continue_conversation: bool = True,
     ) -> A2ATask | None:
         """
         Send a message to an external agent.
@@ -636,6 +747,14 @@ class A2AClient:
             message: Message text to send
             wait_for_completion: Whether to wait for task completion
             timeout: Timeout in seconds for waiting
+            context_id: Explicit conversation context_id to use. Takes
+                precedence over any persisted last_context_id.
+            continue_conversation: When True (default) and no explicit
+                context_id is given, automatically reuse the agent's last
+                known context_id (persisted from a prior send_message call)
+                so the remote agent can treat this as a continuation of the
+                same thread rather than a brand-new conversation. Pass
+                False to force starting a fresh conversation.
 
         Returns:
             A2ATask if successful, None otherwise
@@ -645,19 +764,65 @@ class A2AClient:
             print(f"Agent '{alias}' not found")
             return None
 
+        effective_context_id = context_id
+        if effective_context_id is None and continue_conversation:
+            effective_context_id = agent.last_context_id
+
         try:
             # Create A2A message
-            a2a_message = A2AMessage.from_text(message)
+            a2a_message = A2AMessage.from_text(message, context_id=effective_context_id)
 
-            # Send to /tasks/send
-            url = urljoin(agent.url.rstrip("/") + "/", "tasks/send")
+            url = self._external_url(agent, "send")
+            json_rpc = self._json_rpc_enabled(agent)
+            headers = self._auth_headers(
+                agent.auth_type, agent.auth_token_env, json_rpc=json_rpc
+            )
+            message_dict = asdict(a2a_message)
+            # context_id is carried as camelCase "contextId" on the wire per
+            # A2A v1.0; drop the snake_case field and omit entirely when unset
+            # so we don't send a spurious null contextId to agents that
+            # treat its mere presence as "continue an existing task".
+            message_dict.pop("context_id", None)
+            if effective_context_id:
+                message_dict["contextId"] = effective_context_id
+            payload: dict[str, Any] = {"message": message_dict}
+            if json_rpc:
+                # A2A v1.0 JSON-RPC transport uses enum-style role names
+                # (ROLE_USER/ROLE_AGENT) rather than the plain "user"/"agent"
+                # strings used by Synapse's local/legacy message shape.
+                payload["message"]["role"] = "ROLE_USER"
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": "synapse",
+                    "method": self._method(agent, "send"),
+                    "params": payload,
+                }
+            # Some external A2A servers (e.g. Hermes) execute the task
+            # synchronously and return the completed result directly from
+            # this initial POST rather than an async "accepted" ack. In that
+            # case the module-wide short read timeout (self.timeout) is not
+            # enough for longer-running tasks, so respect the caller's
+            # requested `timeout` for the read side while keeping the
+            # short connect timeout.
+            connect_timeout = (
+                self.timeout[0] if isinstance(self.timeout, tuple) else self.timeout
+            )
+            base_read_timeout = (
+                self.timeout[1] if isinstance(self.timeout, tuple) else self.timeout
+            )
+            read_timeout = max(timeout, base_read_timeout)
             response = requests.post(
-                url, json={"message": asdict(a2a_message)}, timeout=self.timeout
+                url,
+                json=payload,
+                headers=headers,
+                timeout=(connect_timeout, read_timeout),
             )
             response.raise_for_status()
 
             result = response.json()
-            task_data = result.get("task", result)
+            task_data = result.get("task", result.get("result", result))
+            if isinstance(task_data, dict):
+                task_data = task_data.get("task", task_data)
 
             task = A2ATask.from_dict(task_data)
 
@@ -667,6 +832,14 @@ class A2AClient:
                 completed_task = self._wait_for_completion(agent, task.id, timeout)
                 if completed_task is not None:
                     task = completed_task
+
+            # Persist whatever context_id the remote agent assigned so the
+            # next `send_message` call (with continue_conversation=True,
+            # the default) automatically continues this same thread instead
+            # of forcing a brand-new conversation bootstrap.
+            self.registry.update_last_context(
+                alias, task.context_id or effective_context_id
+            )
 
             return task
 
@@ -681,11 +854,32 @@ class A2AClient:
             return None
 
         try:
-            url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}")
-            response = requests.get(url, timeout=self.timeout)
+            json_rpc = self._json_rpc_enabled(agent)
+            headers = self._auth_headers(
+                agent.auth_type, agent.auth_token_env, json_rpc=json_rpc
+            )
+            if json_rpc:
+                url = self._external_url(agent, "get")
+                response = requests.post(
+                    url,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": task_id,
+                        "method": self._method(agent, "get"),
+                        "params": {"id": task_id},
+                    },
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+            else:
+                url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}")
+                response = requests.get(url, headers=headers, timeout=self.timeout)
             response.raise_for_status()
 
             data = response.json()
+            data = data.get("result", data)
+            if isinstance(data, dict):
+                data = data.get("task", data)
             return A2ATask.from_dict(data, fallback_id=task_id)
 
         except requests.exceptions.RequestException as e:
@@ -699,24 +893,84 @@ class A2AClient:
             return False
 
         try:
-            url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}/cancel")
-            response = requests.post(url, timeout=self.timeout)
+            json_rpc = self._json_rpc_enabled(agent)
+            headers = self._auth_headers(
+                agent.auth_type, agent.auth_token_env, json_rpc=json_rpc
+            )
+            if json_rpc:
+                url = self._external_url(agent, "cancel")
+                response = requests.post(
+                    url,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": task_id,
+                        "method": self._method(agent, "cancel"),
+                        "params": {"id": task_id},
+                    },
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+            else:
+                url = urljoin(agent.url.rstrip("/") + "/", f"tasks/{task_id}/cancel")
+                response = requests.post(url, headers=headers, timeout=self.timeout)
             response.raise_for_status()
             return True
 
         except requests.exceptions.RequestException:
             return False
 
+    def list_tasks(self, alias: str, context_id: str | None = None) -> list[A2ATask]:
+        """List tasks from an external A2A agent."""
+        agent = self.registry.get(alias)
+        if not agent:
+            return []
+
+        try:
+            json_rpc = self._json_rpc_enabled(agent)
+            headers = self._auth_headers(
+                agent.auth_type, agent.auth_token_env, json_rpc=json_rpc
+            )
+            if json_rpc:
+                response = requests.post(
+                    self._external_url(agent, "list"),
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": "synapse-list",
+                        "method": self._method(agent, "list"),
+                        "params": {"contextId": context_id} if context_id else {},
+                    },
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+            else:
+                response = requests.get(
+                    urljoin(agent.url.rstrip("/") + "/", "tasks"),
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+            response.raise_for_status()
+            response_data = response.json()
+            result = response_data.get("result", response_data)
+            task_items = result.get("tasks", []) if isinstance(result, dict) else []
+            return [A2ATask.from_dict(item) for item in task_items]
+        except (requests.exceptions.RequestException, ValueError, TypeError) as error:
+            logger.warning("Failed to list tasks from %s: %s", alias, error)
+            return []
+
     def _wait_for_completion(
         self, agent: ExternalAgent, task_id: str, timeout: int
     ) -> A2ATask | None:
         """Wait for a task to complete on external agent."""
-        base_url = agent.url.rstrip("/") + "/"
-        return self._wait_for_task_completion(
-            get_task_url=lambda: urljoin(base_url, f"tasks/{task_id}"),
-            task_id=task_id,
-            timeout=timeout,
-        )
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            task = self.get_task(agent.alias, task_id)
+            if task and (
+                task.status in COMPLETED_TASK_STATES
+                or task.status == "input_required"
+            ):
+                return task
+            time.sleep(TASK_POLL_INTERVAL)
+        return None
 
     def list_agents(self) -> list[ExternalAgent]:
         """List all registered external agents"""

@@ -179,6 +179,15 @@ class TestListCommandCoverage:
 
         assert result is None
 
+    def test_read_key_nonblocking_windows_arrow(self, list_command, monkeypatch):
+        """Windows console arrow keys map to existing navigation names."""
+        msvcrt_mock = MagicMock()
+        msvcrt_mock.kbhit.return_value = True
+        msvcrt_mock.getwch.side_effect = ["\x00", "H"]
+        monkeypatch.setattr("os.name", "nt")
+        with patch.dict("sys.modules", {"msvcrt": msvcrt_mock}):
+            assert list_command._read_key_nonblocking() == "UP"
+
     def test_create_file_watcher_import_error(self, list_command):
         """Test _create_file_watcher when watchdog is missing."""
         with patch.dict("sys.modules", {"watchdog.events": None}):

@@ -832,7 +832,28 @@ class FileSafetyManager:
 
         Returns:
             True if process is running, False otherwise
+
+        Note:
+            On POSIX, ``os.kill(pid, 0)`` is a documented no-op existence
+            check. On Windows, ``os.kill`` has no signal-0 concept:
+            CPython maps any non-CTRL_* signal (including 0) to
+            ``TerminateProcess`` via ``OpenProcess(PROCESS_ALL_ACCESS, ...)``,
+            so calling this with 0 on Windows actually KILLS the target
+            process instead of merely checking it. Use a non-destructive
+            ``OpenProcess`` query (no terminate) there.
         """
+        if os.name == "nt":
+            import ctypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            handle = ctypes.windll.kernel32.OpenProcess(  # type: ignore[attr-defined]
+                PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+            )
+            if not handle:
+                return False
+            ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
+            return True
+
         try:
             os.kill(pid, 0)  # Signal 0 only checks existence
             return True

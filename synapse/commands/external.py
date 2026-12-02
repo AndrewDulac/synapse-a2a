@@ -11,7 +11,18 @@ from synapse.a2a_client import get_client
 def cmd_external_add(args: argparse.Namespace) -> None:
     """Add an external A2A agent."""
     client = get_client()
-    agent = client.discover(args.url, alias=args.alias)
+    profile = getattr(args, "method_profile", "legacy")
+    rpc_path = getattr(args, "rpc_path", "")
+    if profile == "a2a-v1" and not rpc_path:
+        rpc_path = "/"
+    agent = client.discover(
+        args.url,
+        alias=args.alias,
+        rpc_path=rpc_path,
+        method_prefix="message/" if profile == "a2a-v1" else "tasks/",
+        auth_type="bearer" if getattr(args, "auth_bearer_env", None) else None,
+        auth_token_env=getattr(args, "auth_bearer_env", None),
+    )
 
     if agent:
         print(f"Added external agent: {agent.name}")
@@ -58,11 +69,21 @@ def cmd_external_send(args: argparse.Namespace) -> None:
     """Send a message to an external A2A agent."""
     client = get_client()
 
-    task = client.send_message(args.alias, args.message, wait_for_completion=args.wait)
+    timeout = getattr(args, "timeout", 60)
+    task = client.send_message(
+        args.alias,
+        args.message,
+        wait_for_completion=args.wait,
+        timeout=timeout,
+        context_id=getattr(args, "context_id", None),
+        continue_conversation=not getattr(args, "new_context", False),
+    )
 
     if task:
         print(f"Task ID: {task.id}")
         print(f"Status: {task.status}")
+        if task.context_id:
+            print(f"Context ID: {task.context_id}")
         if task.artifacts:
             print("Artifacts:")
             for artifact in task.artifacts:
