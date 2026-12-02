@@ -6,6 +6,13 @@ import argparse
 import sys
 
 from synapse.a2a_client import get_client
+from synapse.tools.a2a_helpers import _process_external_attachments
+
+
+def _print_console_text(text: str) -> None:
+    """Print text without failing when the console encoding lacks a glyph."""
+    encoding = sys.stdout.encoding or "utf-8"
+    print(text.encode(encoding, errors="replace").decode(encoding, errors="replace"))
 
 
 def cmd_external_add(args: argparse.Namespace) -> None:
@@ -73,6 +80,7 @@ def cmd_external_send(args: argparse.Namespace) -> None:
     task = client.send_message(
         args.alias,
         args.message,
+        file_parts=_process_external_attachments(getattr(args, "attach", None) or []),
         wait_for_completion=args.wait,
         timeout=timeout,
         context_id=getattr(args, "context_id", None),
@@ -87,7 +95,7 @@ def cmd_external_send(args: argparse.Namespace) -> None:
         if task.artifacts:
             print("Artifacts:")
             for artifact in task.artifacts:
-                print(f"  - {artifact}")
+                _print_console_text(f"  - {artifact}")
     else:
         print(f"Failed to send message to {args.alias}")
         sys.exit(1)

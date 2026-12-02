@@ -4119,6 +4119,7 @@ External agents are non-local agents accessible via HTTP/HTTPS.""",
     )
     p_ext_send.add_argument("alias", help="Agent alias")
     p_ext_send.add_argument("message", help="Message to send")
+    _add_attachments_flag(p_ext_send)
     p_ext_send.add_argument(
         "--wait", "-w", action="store_true", help="Wait for completion"
     )

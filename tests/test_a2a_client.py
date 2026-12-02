@@ -615,6 +615,41 @@ class TestA2AClientSendMessage:
         assert task is not None
         assert task.id == "ext-task-1"
 
+    @responses.activate
+    def test_send_message_embeds_external_file_parts(
+        self, a2a_client, external_registry
+    ):
+        """External messages should carry file parts instead of local URIs."""
+        external_registry.add(
+            ExternalAgent(
+                name="External", url="http://external.example.com", alias="ext"
+            )
+        )
+        responses.add(
+            responses.POST,
+            "http://external.example.com/tasks/send",
+            json={"task": {"id": "ext-task-2", "status": "submitted"}},
+            status=200,
+        )
+
+        a2a_client.send_message(
+            "ext",
+            "Review this image",
+            file_parts=[
+                {
+                    "type": "file",
+                    "file": {
+                        "name": "review.png",
+                        "mimeType": "image/png",
+                        "bytes": "aW1hZ2U=",
+                    },
+                }
+            ],
+        )
+
+        body = json.loads(responses.calls[0].request.body)
+        assert body["message"]["parts"][1]["file"]["bytes"] == "aW1hZ2U="
+
     def test_send_message_agent_not_found(self, a2a_client):
         """Should return None when agent not found."""
         task = a2a_client.send_message("nonexistent", "Hello")

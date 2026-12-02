@@ -1124,6 +1124,30 @@ class TestCmdExternalSend:
         assert "Task ID: task-123" in captured.out
         assert "Status: working" in captured.out
 
+    def test_external_send_passes_attachments(self, mock_args):
+        """External send should pass portable attachments to the client."""
+        mock_args.alias = "example"
+        mock_args.message = "Review these"
+        mock_args.wait = False
+        mock_args.attach = ["review.png"]
+
+        mock_task = MagicMock(id="task-123", status="submitted", artifacts=[])
+        with (
+            patch("synapse.commands.external.get_client") as mock_get_client,
+            patch(
+                "synapse.commands.external._process_external_attachments",
+                return_value=[{"type": "file"}],
+            ),
+        ):
+            mock_get_client.return_value.send_message.return_value = mock_task
+
+            cmd_external_send(mock_args)
+
+        mock_get_client.return_value.send_message.assert_called_once()
+        assert mock_get_client.return_value.send_message.call_args.kwargs["file_parts"] == [
+            {"type": "file"}
+        ]
+
 
 class TestCmdExternalInfo:
     """Tests for cmd_external_info command."""

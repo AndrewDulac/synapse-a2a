@@ -63,6 +63,26 @@ class TestProcessAttachments:
         with pytest.raises(SystemExit):
             _process_attachments(["/nonexistent/file.txt"])
 
+    def test_external_attachment_is_embedded(self, tmp_path):
+        """Remote attachments contain portable base64 file content."""
+        from synapse.tools.a2a_helpers import _process_external_attachments
+
+        src = tmp_path / "image.png"
+        src.write_bytes(b"\x89PNG\r\n")
+
+        parts = _process_external_attachments([str(src)])
+
+        assert parts == [
+            {
+                "type": "file",
+                "file": {
+                    "name": "image.png",
+                    "mimeType": "image/png",
+                    "bytes": "iVBORw0K",
+                },
+            }
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Phase 3: extract_file_parts (utils.py)

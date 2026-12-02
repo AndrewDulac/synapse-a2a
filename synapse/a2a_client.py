@@ -738,6 +738,7 @@ class A2AClient:
         timeout: int = 60,
         context_id: str | None = None,
         continue_conversation: bool = True,
+        file_parts: list[dict] | None = None,
     ) -> A2ATask | None:
         """
         Send a message to an external agent.
@@ -745,6 +746,7 @@ class A2AClient:
         Args:
             alias: Agent alias
             message: Message text to send
+            file_parts: Optional FilePart dicts to include in the message parts
             wait_for_completion: Whether to wait for task completion
             timeout: Timeout in seconds for waiting
             context_id: Explicit conversation context_id to use. Takes
@@ -771,6 +773,8 @@ class A2AClient:
         try:
             # Create A2A message
             a2a_message = A2AMessage.from_text(message, context_id=effective_context_id)
+            if file_parts:
+                a2a_message.parts.extend(file_parts)
 
             url = self._external_url(agent, "send")
             json_rpc = self._json_rpc_enabled(agent)

@@ -591,6 +591,48 @@ def _process_attachments(file_paths: list[str]) -> list[dict]:
     return parts
 
 
+def _process_external_attachments(file_paths: list[str]) -> list[dict]:
+    """Read attachments into portable A2A FileParts for remote agents."""
+    import base64
+    import mimetypes
+
+    if not file_paths:
+        return []
+
+    parts: list[dict] = []
+    for file_path in file_paths:
+        src = Path(file_path)
+        if not src.exists():
+            print(f"Error: Attachment file not found: {file_path}", file=sys.stderr)
+            sys.exit(1)
+        if not src.is_file():
+            print(f"Error: Attachment path is not a file: {file_path}", file=sys.stderr)
+            sys.exit(1)
+
+        try:
+            encoded = base64.b64encode(src.read_bytes()).decode("ascii")
+        except OSError as e:
+            print(
+                f"Error: Failed to read attachment '{file_path}': {e}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        mime_type = mimetypes.guess_type(src.name)[0] or "application/octet-stream"
+        parts.append(
+            {
+                "type": "file",
+                "file": {
+                    "name": src.name,
+                    "mimeType": mime_type,
+                    "bytes": encoded,
+                },
+            }
+        )
+
+    return parts
+
+
 def _warn_shell_expansion(message: str) -> None:
     """Warn if message contains shell expansion characters."""
     patterns = [
